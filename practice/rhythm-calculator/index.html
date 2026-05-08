@@ -1028,6 +1028,7 @@
             renderPresetButtons();
             renderBeatLabels();
             renderGrid();
+            syncHash();
             restartPlaybackForTimingChange();
           });
           timeSigButtons.appendChild(btn);
@@ -1054,6 +1055,7 @@
             renderPresetButtons();
             renderBeatLabels();
             renderGrid();
+            syncHash();
             restartPlaybackForTimingChange();
           });
           modeButtons.appendChild(btn);
@@ -1077,6 +1079,7 @@
             activeCount.textContent = String(getTotalActiveCount());
             updateBarsUI();
             renderGrid();
+            syncHash();
             restartPlaybackForTimingChange();
           });
           presetButtons.appendChild(btn);
@@ -1134,6 +1137,7 @@
             activePattern[index] = !activePattern[index];
             activeCount.textContent = String(getTotalActiveCount());
             renderGrid();
+            syncHash();
             restartPlaybackForTimingChange();
           });
           gridRow.appendChild(cell);
@@ -1141,15 +1145,16 @@
       }
 
       // ─── Slider / button events ───────────────────────────────────────────────
-      tempoSlider.addEventListener("input", (e) => { tempo = Number(e.target.value); tempoValue.textContent = String(tempo); });
+      tempoSlider.addEventListener("input", (e) => { tempo = Number(e.target.value); tempoValue.textContent = String(tempo); syncHash(); });
       tempoSlider.addEventListener("change", restartPlaybackForTimingChange);
 
-      woodVolSlider.addEventListener("input", (e) => { woodVol = clampVolume(e.target.value); woodVolValue.textContent = woodVol.toFixed(2); });
-      cowVolSlider.addEventListener("input",  (e) => { cowVol  = clampVolume(e.target.value); cowVolValue.textContent  = cowVol.toFixed(2);  });
+      woodVolSlider.addEventListener("input", (e) => { woodVol = clampVolume(e.target.value); woodVolValue.textContent = woodVol.toFixed(2); syncHash(); });
+      cowVolSlider.addEventListener("input",  (e) => { cowVol  = clampVolume(e.target.value); cowVolValue.textContent  = cowVol.toFixed(2);  syncHash(); });
 
       swingSlider.addEventListener("input", (e) => {
         swingAmount = Math.max(0, Math.min(1, Number(e.target.value) / 100));
         updateSwingUI();
+        syncHash();
       });
       swingSlider.addEventListener("change", restartPlaybackForTimingChange);
 
@@ -1166,6 +1171,7 @@
         patterns[editBar] = new Array(getSlots()).fill(false);
         activeCount.textContent = String(getTotalActiveCount());
         renderGrid();
+        syncHash();
         restartPlaybackForTimingChange();
       });
 
@@ -1198,6 +1204,7 @@
         renderPresetButtons();
         renderBeatLabels();
         renderGrid();
+        history.replaceState(null, "", window.location.pathname + window.location.search);
         restartPlaybackForTimingChange();
       });
 
@@ -1207,6 +1214,7 @@
         activeCount.textContent = String(getTotalActiveCount());
         updateBarsUI();
         renderGrid();
+        syncHash();
         restartPlaybackForTimingChange();
       });
 
@@ -1219,6 +1227,104 @@
         }
       });
 
+      // ─── URL hash state persistence ──────────────────────────────────────────
+      const TS_ENCODE = { "4/4": "44", "3/4": "34", "6/8": "68" };
+      const TS_DECODE = { "44": "4/4", "34": "3/4", "68": "6/8" };
+
+      function stateToHash() {
+        const params = new URLSearchParams();
+        params.set("ts",   TS_ENCODE[timeSig]);
+        params.set("m",    mode);
+        params.set("bpm",  String(tempo));
+        params.set("wv",   String(Math.round(woodVol * 100)));
+        params.set("cv",   String(Math.round(cowVol * 100)));
+        params.set("sw",   String(Math.round(swingAmount * 100)));
+        params.set("bars", String(barCount));
+        for (let b = 0; b < 2; b++) {
+          const bits = patterns[b].reduce((acc, v, i) => acc | (v ? 1 << i : 0), 0);
+          params.set("p" + b, String(bits));
+        }
+        return "#" + params.toString();
+      }
+
+      function syncHash() {
+        history.replaceState(null, "", stateToHash());
+      }
+
+      function hashToState() {
+        const DEFAULTS = {
+          timeSig: "4/4", mode: "quarter", tempo: 80,
+          woodVol: 1, cowVol: 1, swingAmount: 0, barCount: 1,
+          patterns: [new Array(16).fill(false), new Array(16).fill(false)]
+        };
+        const hash = window.location.hash.slice(1);
+        if (!hash) return DEFAULTS;
+        const p = new URLSearchParams(hash);
+
+        const parsedTs   = TS_DECODE[p.get("ts")] || DEFAULTS.timeSig;
+        const validModes = MODES_BY_SIG[parsedTs].map(item => item.key);
+        const modeRaw    = p.get("m");
+        const parsedMode = validModes.includes(modeRaw) ? modeRaw : validModes[0];
+
+        const bpmRaw   = parseInt(p.get("bpm"), 10);
+        const parsedBpm = Number.isInteger(bpmRaw) && bpmRaw >= 40 && bpmRaw <= 220 ? bpmRaw : DEFAULTS.tempo;
+
+        const wvRaw  = parseInt(p.get("wv"), 10);
+        const cvRaw  = parseInt(p.get("cv"), 10);
+        const swRaw  = parseInt(p.get("sw"), 10);
+        const parsedWv = Number.isInteger(wvRaw) && wvRaw >= 0 && wvRaw <= 200 ? wvRaw / 100 : DEFAULTS.woodVol;
+        const parsedCv = Number.isInteger(cvRaw) && cvRaw >= 0 && cvRaw <= 200 ? cvRaw / 100 : DEFAULTS.cowVol;
+        const parsedSw = Number.isInteger(swRaw) && swRaw >= 0 && swRaw <= 100 ? swRaw / 100 : DEFAULTS.swingAmount;
+
+        const barsRaw     = parseInt(p.get("bars"), 10);
+        const parsedBars  = barsRaw === 1 || barsRaw === 2 ? barsRaw : DEFAULTS.barCount;
+
+        let expectedSlots;
+        if (parsedTs === "3/4") {
+          expectedSlots = get34Resolution(parsedMode) === "simple" ? 3 : 12;
+        } else {
+          expectedSlots = TIME_SIGS[parsedTs].slots;
+        }
+        const parsedPatterns = [];
+        for (let b = 0; b < 2; b++) {
+          const raw = parseInt(p.get("p" + b), 10);
+          const maxBits = (1 << expectedSlots) - 1;
+          if (!Number.isFinite(raw) || raw < 0 || raw > maxBits) {
+            parsedPatterns.push(new Array(expectedSlots).fill(false));
+          } else {
+            parsedPatterns.push(Array.from({ length: expectedSlots }, (_, i) => !!(raw & (1 << i))));
+          }
+        }
+
+        return {
+          timeSig: parsedTs, mode: parsedMode, tempo: parsedBpm,
+          woodVol: parsedWv, cowVol: parsedCv, swingAmount: parsedSw,
+          barCount: parsedBars, patterns: parsedPatterns
+        };
+      }
+
+      function applyStateFromHash() {
+        if (!window.location.hash) return;
+        const s = hashToState();
+        timeSig = s.timeSig; mode = s.mode; tempo = s.tempo;
+        woodVol = s.woodVol; cowVol = s.cowVol; swingAmount = s.swingAmount;
+        barCount = s.barCount; patterns = s.patterns;
+
+        tempoSlider.value   = String(tempo);
+        woodVolSlider.value = String(woodVol);
+        cowVolSlider.value  = String(cowVol);
+        swingSlider.value   = String(Math.round(swingAmount * 100));
+
+        tempoValue.textContent    = String(tempo);
+        woodVolValue.textContent  = woodVol.toFixed(2);
+        cowVolValue.textContent   = cowVol.toFixed(2);
+        timeSigStatus.textContent = timeSig;
+        activeCount.textContent   = String(
+          patterns[0].filter(Boolean).length +
+          (barCount === 2 ? patterns[1].filter(Boolean).length : 0)
+        );
+      }
+
       // ─── Lesson box ───────────────────────────────────────────────────────────
       function updateLessonBox() {
         let extra = "";
@@ -1229,13 +1335,14 @@
       }
 
       // ─── Init ─────────────────────────────────────────────────────────────────
+      applyStateFromHash();
       updateLessonBox();
       timeSigStatus.textContent = timeSig;
       modeValue.textContent = "1/4";
       tempoValue.textContent = String(tempo);
       woodVolValue.textContent = woodVol.toFixed(2);
       cowVolValue.textContent  = cowVol.toFixed(2);
-      activeCount.textContent  = "0";
+      activeCount.textContent  = String(patterns[0].filter(Boolean).length + (barCount === 2 ? patterns[1].filter(Boolean).length : 0));
       updateSwingUI();
       updateBarsUI();
       renderTimeSigButtons();
