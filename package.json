@@ -1,0 +1,10 @@
+{
+  "name": "soundspace-student-tools",
+  "private": true,
+  "workspaces": [
+    "practice/rhythm-calculator"
+  ],
+  "scripts": {
+    "test": "npm run test -ws --if-present"
+  }
+}
